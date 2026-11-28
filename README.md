@@ -1,0 +1,235 @@
+# Pico HID Bridge
+
+把一块 **Raspberry Pi Pico W**（RP2040）变成一台**能远程控制的键盘+鼠标**：
+
+```
+局域网任意机器  ──HTTP──>  Pico W  ──USB HID──>  被控电脑
+                  WiFi                       （Pico 插在这台上）
+```
+
+Pico 用 USB 插在被控电脑上，被识别成标准 HID 键鼠，不需要装驱动、不需要配对。
+指令通过 WiFi 走 HTTP 进来，所以发送指令的机器跟被控电脑可以是两台不同的机器。
+
+## 为什么不是蓝牙
+
+Pico 的 USB 口如果既当 HID 输出、又要在同一根线上收指令，做不到。
+蓝牙能解决这个问题，但 Windows 配对 HID 设备容易出各种驱动问题，且 Pico W 的
+蓝牙和 WiFi 共用同一颗 CYW43439 芯片，共存时吞吐会互相影响。
+
+WiFi + USB HID 的组合更稳：HID 走 USB 对主机来说就是个普通键鼠，
+WiFi 只负责传指令，两者物理隔离。
+
+## 硬件
+
+| 项目 | 要求 |
+|---|---|
+| 板子 | **Pico W**（RP2040 + CYW43439）。普通 Pico 无 WiFi，跑不了 |
+| | Pico 2 W（RP2350）也能跑，编译时板型换成 `rpipico2w` 即可 |
+| 连接 | Pico 的 USB 口 → 被控电脑的 USB 口（供电 + HID） |
+| 网络 | 2.4GHz WiFi（CYW43439 不支持 5GHz） |
+
+**怎么确认自己手上是哪块**：设备管理器里看 USB 设备，
+`VID_2E8A&PID_F00A` 是 Pico W，`PID_F00F` 是 Pico 2 W。
+
+## 编译
+
+需要 **arduino-pico core 4.x**（3.3.x 不支持这套 API）。
+
+### 最简单的做法：双击 build.bat
+
+`tools\arduino-cli.exe` 已经放在项目里，不需要另外安装。
+
+| 命令 | 作用 |
+|---|---|
+| `build.bat` | 编译 + 烧录（自动检测 COM 口） |
+| `build.bat compile` | 只编译，不烧录 |
+| `build.bat COM7` | 烧录到指定端口 |
+| `build.bat -h` | 帮助 |
+
+按 Pico 2 W 编译：先 `set PICO_BOARD=2w` 再运行 `build.bat`。
+
+### 手动命令行
+
+本机已验证的配置（Pico W）：
+
+```bash
+arduino-cli compile \
+  --fqbn "rp2040:rp2040:rpipicow:usbstack=picosdk,ipbtstack=ipv4only,flash=2097152_0" \
+  PicoHidBridge
+```
+
+Pico 2 W 换成 `rpipico2w` + `flash=4194304_0`。
+
+关键选项：
+
+| 选项 | 值 | 说明 |
+|---|---|---|
+| USB Stack | **Pico SDK** | ⚠ 不能选 Adafruit TinyUSB，`Keyboard`/`Mouse` 与其互斥 |
+| IP/Bluetooth Stack | **IPv4 Only** | 不需要蓝牙，选这个最省资源 |
+| Flash Size | 2MB (no FS) | Pico W 是 2MB；Pico 2 W 选 4MB |
+
+实测占用（Pico W 2MB）：**395KB flash (18%) / 73KB RAM (27%)**。
+Pico 2 W（4MB）：**389KB flash (9%) / 74KB RAM (14%)**。
+
+## 配网
+
+首次开机没有配置，自动进入 AP 模式：
+
+1. Pico 会广播一个 WiFi 热点：`PicoHID-XXXX`（XXXX 是芯片 ID 后四位）
+2. 密码：`pico12345`
+3. 连上后浏览器打开 <http://192.168.42.1/>
+4. 点 **扫描附近 WiFi** 从列表里点选（也可以手输）
+5. 填密码，保存后设备自动重启并连接
+
+配置存在 flash 的 EEPROM 模拟区，重启不丢。
+
+### 关于扫描
+
+扫描在 **Core 1** 上执行，不会卡住 Core 0 的网页服务。实测（Pico W / core 4.7.1）：
+
+| 项目 | 实测值 |
+|---|---|
+| 扫描耗时 | 约 550ms |
+| AP 模式下能否扫 | **能**，一次扫到 11~13 个 |
+| 扫描时热点会不会掉 | **不会**，IP 不变，手机不掉线 |
+
+所以点扫描时页面会正常响应，进度靠前端轮询 `/scan` 拿。扫描结果只在内存里，
+掉电不保存。
+
+### 重新配网
+
+三种方式：
+- 上电时按住 **BOOT 键**（GPIO 15）再插入 USB → 强制进 AP 模式
+- 浏览器访问 `http://<pico-ip>/reset` 清除配置
+- 换一块 WiFi 时同上
+
+> ⚠ **BOOT 键必须配 `INPUT_PULLUP`**。GPIO 悬空时 `digitalRead` 读到的是随机值，
+> 若恰好读到 LOW 就会让每次开机都强制进 AP 模式，配置写了也连不上。
+> 这个坑踩过：症状是网页点"保存并重启"后回到 AP 热点，路由器上看不到设备。
+
+## 使用方法
+
+启动后串口会打印 Pico 的 IP，例如：
+
+```
+WiFi connected: MyHome  -> http://192.168.1.42/
+```
+
+之后用任意方式发指令：
+
+```bash
+# GET（最方便，浏览器地址栏也能用）
+curl "http://192.168.1.42/cmd?line=KEY:A"
+
+# POST
+curl -X POST -d "MOUSE:MOVE:300,0" http://192.168.1.42/cmd
+
+# 查状态
+curl http://192.168.1.42/status
+```
+
+返回 `{"ok":true}` 或 `{"ok":false,"err":"..."}`。
+
+浏览器直接打开 `http://192.168.1.42/` 有个小页面可以敲指令。
+
+## 指令表
+
+每条指令一行，大小写不敏感，前后空格忽略。
+
+### 键盘
+
+| 指令 | 说明 |
+|---|---|
+| `KEY:A` | 按一下 A（任意可打印 ASCII 字符都行） |
+| `KEY:ENTER` | 回车 |
+| `KEY:ESC` / `KEY:TAB` / `KEY:SPACE` / `KEY:BACKSPACE` / `KEY:DELETE` | |
+| `KEY:UP` / `DOWN` / `LEFT` / `RIGHT` | 方向键 |
+| `KEY:HOME` / `END` / `PAGEUP` / `PAGEDOWN` / `INSERT` | |
+| `KEY:F1` … `KEY:F12` | 功能键 |
+| `KEY:CTRL+S` | 组合键，修饰键可叠：`CTRL` / `SHIFT` / `ALT` / `GUI` |
+| `KEY:CTRL+SHIFT+ESC` | 三个修饰键也行 |
+| `KEYDOWN:W` | 只按下不抬起（长按走位） |
+| `KEYUP:W` | 抬起 |
+
+### 鼠标
+
+| 指令 | 说明 |
+|---|---|
+| `MOUSE:LEFT_CLICK` / `RIGHT_CLICK` / `MIDDLE_CLICK` | 单击 |
+| `MOUSE:DOUBLE_CLICK` | 双击 |
+| `MOUSE:LEFT_DOWN` / `LEFT_UP` | 按下/抬起（拖拽用） |
+| `MOUSE:RIGHT_DOWN` / `RIGHT_UP` / `MIDDLE_DOWN` / `MIDDLE_UP` | 同上 |
+| `MOUSE:MOVE:50,30` | 相对移动：右 50 下 30（任意像素，自动分段） |
+| `MOUSE:WHEEL:3` | 滚轮，正数向上，负数向下 |
+
+### 其它
+
+| 指令 | 说明 |
+|---|---|
+| `TEXT:hello world` | 逐字符输入一段文本 |
+| `RELEASE_ALL` | **急停**：松开全部按键和鼠标按钮 |
+| `STATUS` | 查网络状态：模式、SSID、IP、信号强度、运行时长 |
+| `WIFI:SCAN` | 扫描附近 WiFi（结果在 Core 1 异步跑，发两次取结果） |
+| `PING` | 返回 `pong`，测链路 |
+| `HELP` | 列出全部指令 |
+
+## HTTP 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/cmd?line=<指令>` | 执行一条指令 |
+| POST | `/cmd` | body 为一条指令（`text/plain`） |
+| GET | `/status` | JSON：模式、SSID、IP、RSSI、客户端数、运行时长 |
+| GET | `/scan?start=1` | 发起扫描（幂等，已在扫则忽略） |
+| GET | `/scan` | 读扫描结果：`{"scanning":bool,"nets":[{"ssid","rssi","enc"}]}` |
+| GET | `/` | 已联网时是简易指令页；AP 模式下是配网表单 |
+| POST | `/save` | 配网表单提交 |
+| GET | `/reset` | 清除 WiFi 配置并重启 |
+
+扫描是异步的：`scanning=true` 表示 Core 1 还在跑，过 300ms 再请求一次即可。
+
+## HTTP 之外的备用通道
+
+Pico 的 USB 口同时暴露 CDC 串口（115200，波特率随意）。
+插上后开个串口终端，直接敲同样的指令就能生效，方便调试。
+HID 和 CDC 在 Pico SDK 栈上可以共存。
+
+> ⚠ **必须开启 DTR**，否则固件收不到任何数据，发出去的指令也全无回应。
+> 这是 Pico SDK USB 栈的行为：主机不拉 DTR，固件就认为串口没被打开。
+> PuTTY、Arduino 串口监视器默认会开 DTR；自己写脚本时要显式设置，
+> 例如 PowerShell 里 `$port.DtrEnable = $true`（在 `Open()` 之前）。
+
+不需要 WiFi 也能用这条通道 —— 隔离环境或还没配网时可以直接靠它驱动键鼠。
+
+## 已知限制
+
+- **只能 2.4GHz WiFi**，CYW43439 不支持 5GHz
+- **HTTP 无鉴权**：同一局域网内任何机器都能发指令。不要把 Pico 的端口暴露到公网
+- **单连接**：`WebServer` 是阻塞式处理，同一时刻只处理一个请求
+- **鼠标移动是相对坐标**：需要绝对定位（把鼠标挪到屏幕某点）得换 `MouseAbsolute`，
+  但它和 `Mouse` 抢同一个 HID 接口，二选一
+
+## 代码结构
+
+| 文件 | 职责 |
+|---|---|
+| `PicoHidBridge.ino` | WiFi 配网、HTTP 服务、把解析结果落到 USB HID |
+| `HidProtocol.h` / `.cpp` | 指令解析，**不依赖任何硬件**，可在 PC 上单元测试 |
+
+协议层与执行层分开，是因为解析逻辑最容易出 bug 却不方便在真机上调试。
+`HidProtocol.cpp` 在 PC 上编译就能跑完整测试。
+
+### 双核分工
+
+RP2040 有两个 Cortex-M0+ 核，arduino-pico 用 `setup1()` / `loop1()` 支持第二个核。
+
+| 核 | 职责 |
+|---|---|
+| Core 0（`setup`/`loop`） | `WebServer`、串口指令、USB HID 输出 |
+| Core 1（`setup1`/`loop1`） | **只**跑 WiFi 扫描 |
+
+为什么要把扫描单独拎出来：`scanNetworks()` 是阻塞调用（实测 550ms），
+留在 Core 0 会让网页服务停摆。挪到 Core 1 后，扫描期间页面照常响应。
+
+两个核之间用 `mutex_t`（RP2040 硬件自旋锁）保护共享的扫描结果结构，
+Core 1 写、Core 0 读，请求用递增序号配对，避免重复扫描和读到半成品。
