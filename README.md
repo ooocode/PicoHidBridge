@@ -173,6 +173,21 @@ curl http://192.168.1.42/status
 | `PING` | 返回 `pong`，测链路 |
 | `HELP` | 列出全部指令 |
 
+### 板载灯
+
+每成功执行一条**动到键鼠**的指令，板载灯亮 20ms 闪一下 —— 这是「指令确实到达
+板子」的肉眼确认。`PING` / `STATUS` / `HELP` / `WIFI:SCAN` 这类不碰键鼠的指令
+不闪；解析失败也不闪。
+
+两次亮灯之间强制熄 30ms，所以连续发指令时看到的是约 20Hz 的明确闪烁，不会
+糊成一片长亮。点灯全程非阻塞，不影响键鼠动作的时序。
+
+时长在 [PicoHidBridge.ino](PicoHidBridge.ino) 顶部的 `LED_ON_MS` / `LED_OFF_MS`
+里调。
+
+Pico W / Pico 2 W 的板载灯挂在无线芯片上（`LED_BUILTIN` = 64，走
+`cyw43_arch_gpio_put`），不受 GPIO 限制；普通 Pico 会自动落到 GPIO 25。
+
 ## HTTP 接口
 
 | 方法 | 路径 | 说明 |
