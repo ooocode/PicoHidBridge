@@ -67,11 +67,10 @@ static const char *HID_DEVICE_NAME = "Pico HID Bridge";
 
 static const unsigned KEY_HOLD_MS   = 40;   // 单次按键按住时长
 static const unsigned DOUBLE_GAP_MS = 60;   // 双击间隔
+static const unsigned LED_ON_MS     = 20;   // 每次键鼠动作亮灯时长
+static const unsigned LED_OFF_MS    = 30;   // 两次亮灯之间至少熄灭多久
 static const int      HID_AXIS_MAX  = 127;  // USB HID 单报告每轴上限
 static const size_t   MAX_LINE      = 256;
-
-static const unsigned  LED_ON_MS    = 20;   // 每次键鼠动作亮灯时长
-static const unsigned  LED_OFF_MS   = 30;   // 两次亮灯之间至少熄灭多久
 
 static const int BOOT_BUTTON_PIN = 15;      // 上电时按住 = 强制进 AP 模式
 
@@ -183,21 +182,20 @@ static void moveMouse(int dx, int dy) {
   }
 }
 
-// ── 板载灯：每成功执行一条键鼠指令闪一下 ─────────────────────
-// 这是"指令确实送到板子上了"的肉眼确认，不参与任何控制逻辑。
-//
-// 全程非阻塞：这里只置两个截止时刻就返回，绝不在执行路径上 delay()，
-// 所以键鼠动作的时序不会因为点灯而变慢；真正的灭灯交给 loop()。
-//
-// 为什么要有 LED_OFF_MS 暗期：连续发二十条 KEY:A 时，如果只按 LED_ON_MS
-// 亮灯，二十次首尾相接会烧成一片长亮，看不出指令是一条条到的。强制插入
-// 暗期后，高频指令会变成约 20Hz 的明确闪烁。
+// ── 板载灯：每执行一条键鼠指令闪一下（动机与参数见 README「板载灯」）──
+// 非阻塞：只记截止时刻，灭灯交给 loop()。LED_OFF_MS 暗期保证高频指令
+// 是可分辨的闪烁而不是一片长亮。
 static unsigned long ledOnUntil = 0;   // 非 0 = 灯正亮着，到这个时刻灭
 static unsigned long ledNextAt  = 0;   // 最早的允许再亮时刻
 
 static void ledFlash() {
   unsigned long now = millis();
   if ((long)(now - ledNextAt) < 0) return;   // 还在暗期里，这一条不亮
+  // 灯还亮着（loop() 还没轮到灭灯）就别再写 HIGH，只顺延暗期起点
+  if (ledOnUntil != 0) {
+    ledNextAt = now + LED_ON_MS + LED_OFF_MS;
+    return;
+  }
   digitalWrite(LED_BUILTIN, HIGH);
   ledOnUntil = now + LED_ON_MS;
   ledNextAt  = now + LED_ON_MS + LED_OFF_MS;
@@ -211,8 +209,9 @@ static void ledUpdate() {
   }
 }
 
+// 把一条已解析的键鼠动作落到 USB HID 上。
 // 返回 true 表示执行成功；失败时 reason 指向原因文本。
-static bool executeAction(const HidAction &a, const char **reason) {
+static bool runHidAction(const HidAction &a, const char **reason) {
   switch (a.kind) {
     case HidAction::KEY_TAP:
       tapKey(a.key);
@@ -277,6 +276,14 @@ static bool executeAction(const HidAction &a, const char **reason) {
       *reason = "internal: unhandled action";
       return false;
   }
+}
+
+// 闪灯的语义是「执行了一次键鼠动作」，所以触发点就放在这个唯一的动作边界上：
+// 只要 HID 真的动了就闪，与 dispatch 链的顺序无关；以后加网络类指令也不会误闪。
+static bool executeAction(const HidAction &a, const char **reason) {
+  if (!runHidAction(a, reason)) return false;
+  ledFlash();
+  return true;
 }
 
 // 一条指令的完整处理流程，HTTP 和串口两条通道共用。
@@ -361,7 +368,6 @@ static bool handleLine(const char *line, String &reply) {
     reply = String("ERR ") + (reason ? reason : "unknown");
     return false;
   }
-  ledFlash();          // 只有真正动到键鼠才闪；PING/STATUS/扫描都不闪
   reply = "OK";
   return true;
 }
@@ -801,7 +807,9 @@ void setup() {
   Mouse.begin();
   delay(1200);   // 给主机枚举 USB 留时间
 
-  // 板载灯：Pico W / Pico 2 W 的灯挂在无线芯片上，LED_BUILTIN 直接可用
+  // 板载灯初值：普通 Pico 的灯在 GPIO 25，需要 pinMode 设方向；
+  // Pico W / 2 W 的灯挂在无线芯片上（LED_BUILTIN = 64），pinMode 由 core
+  // 静默忽略，digitalWrite 转成 cyw43 ioctl。这里写成平台无关的形式。
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
