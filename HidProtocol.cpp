@@ -130,11 +130,19 @@ bool lookupKeyName(const char *name, uint8_t &out) {
 }
 
 void parseCommand(const char *line, HidAction &out, char *textOut, size_t textCap) {
-  out.kind     = HidAction::NONE;
-  out.err      = nullptr;
-  out.modCount = 0;
+  // 全部字段归零：调用方复用同一个 HidAction 时，上一条的 dx/dy/wheel/button
+  // 不能残留到下一条上（见 test_parse_contract.cpp 的 state 测试）。
+  out.kind        = HidAction::NONE;
+  out.key         = 0;
+  out.modCount    = 0;
+  out.mods[0]     = out.mods[1] = out.mods[2] = out.mods[3] = 0;
+  out.dx          = 0;
+  out.dy          = 0;
+  out.wheel       = 0;
+  out.button      = 0;
   out.forceRescan = false;
-  out.text     = nullptr;
+  out.text        = nullptr;
+  out.err         = nullptr;
 
   // 跳过行首空白和空行
   const char *p = line;
@@ -202,7 +210,12 @@ void parseCommand(const char *line, HidAction &out, char *textOut, size_t textCa
       if (!plus || plus == rest) break;
       *plus = '\0';
       uint8_t m = modifierByName(rest);
-      if (!m) break;                       // 不是修饰键，整体当键名
+      if (!m) {
+        // 不是修饰键，整体当键名：把切掉的 '+' 放回去再退出。
+        // 否则 "KEY:ENTER+X" 会被静默截成 "KEY:ENTER"，后半段凭空消失。
+        *plus = '+';
+        break;
+      }
       out.mods[out.modCount++] = m;
       // 把剩余部分往前挪
       memmove(rest, plus + 1, strlen(plus + 1) + 1);

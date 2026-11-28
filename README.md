@@ -252,9 +252,36 @@ cp -r claude-skill ~/.claude/skills/pico-hid-bridge
 |---|---|
 | `PicoHidBridge.ino` | WiFi 配网、HTTP 服务、把解析结果落到 USB HID |
 | `HidProtocol.h` / `.cpp` | 指令解析，**不依赖任何硬件**，可在 PC 上单元测试 |
+| `test/` | 解析层单元测试 + 突变验证 |
 
 协议层与执行层分开，是因为解析逻辑最容易出 bug 却不方便在真机上调试。
-`HidProtocol.cpp` 在 PC 上编译就能跑完整测试。
+
+### 单元测试
+
+```bash
+test\run_tests.bat          # 编译并运行（126 个用例）
+test\run_tests.bat mut      # 额外跑突变验证（约 1 分钟）
+```
+
+只需 Visual Studio 2022+ 的 C++ 工具链，不必装 Arduino IDE。
+`test/shim/Arduino.h` 是给 PC 端准备的最小替身，固件构建不会用到它。
+
+覆盖范围：README 里承诺的每一条指令、修饰键组合与别名、`TEXT` 的缓冲区边界、
+`MOUSE:WHEEL` 的 ±100 裁剪、畸形与超长输入，以及"复用同一个 `HidAction` 时
+字段必须归零"这类跨指令契约。
+
+**突变验证**（`test/mutation_check.py`）会往 `HidProtocol.cpp` 里逐条注入已知
+bug，确认测试确实变红。测试全绿只证明代码通过了测试，不证明测试能抓 bug；
+突变全部被捕获才说明断言有效。当前 13 条突变全部被捕获。
+
+### 开发中被测试抓到的真实缺陷
+
+写测试时发现并修复了两处解析层缺陷，均已加回归测试：
+
+- `KEY:ENTER+X` 曾被静默截断成 `KEY:ENTER` —— 非修饰键后面的 `+xxx` 被丢弃，
+  按下的键凭空改变。现在返回 `unknown key`。
+- `parseCommand` 复用同一个 `HidAction` 时，`dx` / `dy` / `wheel` / `button`
+  会残留上一条的值。现在进入解析时全部字段归零。
 
 ### 双核分工
 

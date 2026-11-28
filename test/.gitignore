@@ -1,0 +1,7 @@
+# 测试构建产物
+obj/
+obj_mut/
+*.exe
+*.obj
+*.pdb
+*.ilk
