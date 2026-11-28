@@ -201,6 +201,27 @@ HID 和 CDC 在 Pico SDK 栈上可以共存。
 
 不需要 WiFi 也能用这条通道 —— 隔离环境或还没配网时可以直接靠它驱动键鼠。
 
+## 用 Claude Code 控制设备
+
+`claude-skill/` 是一个现成的 Claude Code skill，让 AI 助手直接驱动这个设备。
+
+```bash
+./claude-skill/pico.sh status      # 找设备 + 查状态
+./claude-skill/pico.sh key CTRL+S  # 按组合键
+./claude-skill/pico.sh move 200 0  # 鼠标移动
+./claude-skill/pico.sh scan        # 扫 WiFi
+```
+
+脚本会自己找设备 IP（缓存到 `~/.pico-hid-url`，失效时用 ARP 表重新发现）。
+
+装到全局让所有项目可用：
+
+```bash
+cp -r claude-skill ~/.claude/skills/pico-hid-bridge
+```
+
+`SKILL.md` 里有完整的接口说明、指令表和错误排查。
+
 ## 已知限制
 
 - **只能 2.4GHz WiFi**，CYW43439 不支持 5GHz
