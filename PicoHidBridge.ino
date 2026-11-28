@@ -124,6 +124,8 @@ static ScanShared scanShared;
 static mutex_t   scanMutex;
 static bool      core1Ready = false;
 
+static void requestScan(bool force);
+
 // ═══════════════════════════════════════════════════════════════
 //  配置读写
 // ═══════════════════════════════════════════════════════════════
@@ -501,7 +503,7 @@ static void handleRoot() {
 
 // force=false：已有结果就复用，没有才扫（幂等）
 // force=true ：丢弃缓存强制重扫。正在扫时只置一个"扫完再来一次"标记。
-static void requestScan(bool force = false) {
+static void requestScan(bool force) {
   if (!core1Ready) return;
   mutex_enter_blocking(&scanMutex);
   bool busy = scanShared.scanning || scanShared.requestSeq != scanShared.doneSeq;
