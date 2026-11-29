@@ -50,6 +50,20 @@ shift
 goto parse
 :parsed
 
+rem ---------------------------------------------------------------------------
+rem  Make sure the core is patched. AP+STA needs it; without the patch the
+rem  firmware still builds but only STA works and the hotspot never appears.
+rem  The script is idempotent, so running it every build is cheap.
+rem ---------------------------------------------------------------------------
+echo.
+echo === Prepare core ===
+call "%SKETCH_DIR%\tools\core_patch\apply_core_patch.bat"
+if errorlevel 1 (
+    echo.
+    echo [FAILED] core patch step failed - see messages above
+    exit /b 1
+)
+
 echo.
 echo === Compile %BOARD_NAME% ===
 echo FQBN: %FQBN%

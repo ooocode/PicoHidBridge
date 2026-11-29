@@ -73,15 +73,56 @@ Pico 2 W（4MB）：**389KB flash (9%) / 74KB RAM (14%)**。
 
 ## 配网
 
-首次开机没有配置，自动进入 AP 模式：
+**AP 常开**：设备上电后热点一直都在，不管 STA 有没有连上、连不连得上。
+这样现场换场地时，手机总能连上去改配置。
 
-1. Pico 会广播一个 WiFi 热点：`PicoHID-XXXX`（XXXX 是芯片 ID 后四位）
-2. 密码：`pico12345`
-3. 连上后浏览器打开 <http://192.168.42.1/>
-4. 点 **扫描附近 WiFi** 从列表里点选（也可以手输）
-5. 填密码，保存后设备自动重启并连接
+1. 连热点 `PicoHID-XXXX`（XXXX 是芯片 ID 后四位），密码 `pico12345`
+2. 浏览器打开 <http://192.168.42.1/>
+3. 点 **扫描附近 WiFi** 从列表里点选（也可以手输）
+4. 填密码，保存后设备自动重启并连接
 
 配置存在 flash 的 EEPROM 模拟区，重启不丢。
+
+### 两个接口同时可用
+
+| 接口 | 地址 | 说明 |
+|---|---|---|
+| AP（热点） | `192.168.42.1` | 固定信道 6，DHCP 自动分配 192.168.42.16~ |
+| STA（路由器） | 由路由器分配 | 连上后可用 |
+
+两者可以同时访问，互不影响。同样地，**STA 连不上时 AP 照样能用**，
+这正是现场配网最需要的：配错了、密码填错了，还能连回去改。
+
+### 需要 core 补丁
+
+arduino-pico 官方 core 假设只有一个网络接口（收到的包不区分接口号，
+全塞进同一个 netif），所以原生做不到 AP+STA 并存。本项目带了一个 core 补丁。
+
+**不用管它。** `build.bat` 每次编译前会自动检查并打补丁：
+
+```
+=== Prepare core ===
+[OK] core already patched
+```
+
+或者第一次时会显示：
+
+```
+=== Prepare core ===
+[1/3] backing up original core file...
+[2/3] applying patch...
+[3/3] verifying...
+[DONE] core patched. AP+STA is ready.
+```
+
+升级 arduino-pico 后补丁会丢，但下次 `build.bat` 会自动重新打上。
+
+只有在想手动处理时才需要：
+`tools\core_patch\apply_core_patch.bat status` 查看状态，
+`... revert` 还原成官方原版。
+
+没打补丁时固件仍能编译运行，但只有 STA，热点不会出现
+（`/diag` 里 `itf_state` 会是 1 而不是 3）。
 
 ### 关于扫描
 
@@ -98,10 +139,14 @@ Pico 2 W（4MB）：**389KB flash (9%) / 74KB RAM (14%)**。
 
 ### 重新配网
 
-三种方式：
-- 上电时按住 **BOOT 键**（GPIO 15）再插入 USB → 强制进 AP 模式
+因为 AP 常开，**最简单的做法是直接连热点改**：
+
+- 连 `PicoHID-XXXX` → 打开 `http://192.168.42.1/` → 重填
+- 已连 STA 时也可以走 `http://<pico-ip>/config`
+
+其他方式：
+- 上电时按住 **BOOT 键**（GPIO 15）再插入 USB → 跳过 STA，只留 AP
 - 浏览器访问 `http://<pico-ip>/reset` 清除配置
-- 换一块 WiFi 时同上
 
 > ⚠ **BOOT 键必须配 `INPUT_PULLUP`**。GPIO 悬空时 `digitalRead` 读到的是随机值，
 > 若恰好读到 LOW 就会让每次开机都强制进 AP 模式，配置写了也连不上。
@@ -195,12 +240,17 @@ Pico W / Pico 2 W 的板载灯挂在无线芯片上（`LED_BUILTIN` = 64，走
 |---|---|---|
 | GET | `/cmd?line=<指令>` | 执行一条指令 |
 | POST | `/cmd` | body 为一条指令（`text/plain`） |
-| GET | `/status` | JSON：模式、SSID、IP、RSSI、客户端数、运行时长 |
+| GET | `/status` | JSON：AP/STA 双接口状态、SSID、IP、RSSI、客户端数、运行时长 |
 | GET | `/scan?start=1` | 发起扫描（幂等，已在扫则忽略） |
 | GET | `/scan` | 读扫描结果：`{"scanning":bool,"nets":[{"ssid","rssi","enc"}]}` |
-| GET | `/` | 已联网时是简易指令页；AP 模式下是配网表单 |
+| GET | `/` 或 `/config` | 配网表单（任何模式下都是） |
+| GET | `/ui` | 指令输入页 |
 | POST | `/save` | 配网表单提交 |
 | GET | `/reset` | 清除 WiFi 配置并重启 |
+| GET | `/diag` | 诊断：AP 网卡状态、信道、收包计数（排障用） |
+
+> `/status` 返回的字段：`ap_running` `ap_ip` `sta_up` `ssid` `ip` `rssi`
+> `clients` `uptime_ms`。AP 和 STA 可以同时为真。
 
 扫描是异步的：`scanning=true` 表示 Core 1 还在跑，过 300ms 再请求一次即可。
 

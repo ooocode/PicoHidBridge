@@ -1,0 +1,80 @@
+--- a/cores/rp2040/cyw43_wrappers.cpp
++++ b/cores/rp2040/cyw43_wrappers.cpp
+@@ -50,11 +50,43 @@
+     return nullptr;
+ }
+ 
++// ---------------------------------------------------------------------------
++//  接口感知的 netif 查询  （本地补丁，非官方 arduino-pico 代码）
++//
++//  原版把所有接口收到的包都塞进同一个 netif（itf 参数被丢弃），所以
++//  AP 和 STA 无法并存。这里按 itf 分开查：0=STA，1=AP。
++//
++//  默认实现保持旧行为（只有 STA），所以不打补丁的 sketch 不受影响。
++//  想开 AP+STA 的 sketch 定义同名强符号覆盖即可，参见 sketch 里的
++//  __getCYW43NetifByItf()。
++// ---------------------------------------------------------------------------
++// 让 sketch 能用「设置指针」的方式接管 AP 网卡，而不是靠符号覆盖。
++// 符号覆盖在 Arduino 里不可靠：core.a 先链接，弱符号满足引用后
++// sketch 里的强定义会被丢弃（实测 nm 仍是 W）。
++extern struct netif *__cyw43NetifAP __attribute__((weak));
++struct netif *__cyw43NetifAP = nullptr;
++
++extern struct netif *__getCYW43NetifByItf(int itf) __attribute__((weak));
++struct netif *__getCYW43NetifByItf(int itf) {
++    if (itf == 0) {
++        return __getCYW43Netif();
++    }
++    return __cyw43NetifAP;      // AP：由 sketch 赋值
++}
++
++// 调试计数器（弱符号，sketch 可覆盖以观察收包）
++extern "C" unsigned __cyw43PktIn[2] __attribute__((weak));
++unsigned __cyw43PktIn[2] = {0, 0};
++extern "C" unsigned __cyw43PktDrop[2] __attribute__((weak));
++unsigned __cyw43PktDrop[2] = {0, 0};
++
+ // CB from the cyw43 driver
+ extern "C" void __wrap_cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf) {
+     (void) cb_data;
+-    (void) itf;
+-    struct netif *netif = __getCYW43Netif();
++    if (itf >= 0 && itf < 2) __cyw43PktIn[itf]++;
++
++    struct netif *netif = __getCYW43NetifByItf(itf);
++    if (netif == nullptr && itf >= 0 && itf < 2) __cyw43PktDrop[itf]++;
+     if (netif && (netif->flags & NETIF_FLAG_LINK_UP)) {
+         struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL);
+         if (p != nullptr) {
+@@ -69,25 +101,24 @@
+ 
+ extern "C" void __wrap_cyw43_cb_tcpip_set_link_up(cyw43_t *self, int itf) {
+     (void) self;
+-    (void) itf;
+-    struct netif *netif = __getCYW43Netif();
++    struct netif *netif = __getCYW43NetifByItf(itf);
+     if (netif) {
+         netif_set_link_up(netif);
+     }
+ }
+ 
+ extern "C" void __wrap_cyw43_cb_tcpip_set_link_down(cyw43_t *self, int itf) {
+-    (void) self;
+-    (void) itf;
+-    struct netif *netif = __getCYW43Netif();
++    struct netif *netif = __getCYW43NetifByItf(itf);
+     if (netif) {
+         netif_set_link_down(netif);
+     }
+-    self->wifi_join_state &= ~WIFI_JOIN_STATE_ACTIVE;
++    if (itf == 0) {
++        self->wifi_join_state &= ~WIFI_JOIN_STATE_ACTIVE;
++    }
+ }
+ 
+ extern "C" int __wrap_cyw43_tcpip_link_status(cyw43_t *self, int itf) {
+-    struct netif *netif = __getCYW43Netif();
++    struct netif *netif = __getCYW43NetifByItf(itf);
+     //if ((CYW43::_netif->flags & (NETIF_FLAG_UP | NETIF_FLAG_LINK_UP)) == (NETIF_FLAG_UP | NETIF_FLAG_LINK_UP))
+     //  Fake this since it's only used in the SDK
+     if (netif && ((netif->flags & (NETIF_FLAG_LINK_UP)) == (NETIF_FLAG_LINK_UP))) {

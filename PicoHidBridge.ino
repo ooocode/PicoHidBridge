@@ -59,6 +59,7 @@
 #include <pico/multicore.h>
 
 #include "HidProtocol.h"
+#include "ApSta.h"
 
 // ── 可调参数 ─────────────────────────────────────────────────
 static const char *AP_SSID_PREFIX = "PicoHID-";
@@ -348,15 +349,20 @@ static bool handleLine(const char *line, String &reply) {
   }
 
   if (act.kind == HidAction::STATUS) {
-    reply  = apMode ? "mode=AP " : "mode=STA ";
-    reply += "ssid=";
-    reply += apMode ? String(AP_SSID_PREFIX) + chipIdSuffix : WiFi.SSID();
-    reply += " ip=";
-    reply += apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-    if (!apMode) {
+    // AP 常开，STA 可能同时在线，所以两个都要报
+    reply  = "mode=AP+STA ";
+    reply += "ap=";
+    reply += apStaAPRunning() ? apStaAPIP().toString() : String("off");
+    reply += " sta=";
+    if (WiFi.status() == WL_CONNECTED) {
+      reply += WiFi.localIP().toString();
       reply += " rssi=";
       reply += String(WiFi.RSSI());
+    } else {
+      reply += "off";
     }
+    reply += " clients=";
+    reply += String(apStaClientCount());
     reply += " uptime=";
     reply += String(millis() / 1000);
     reply += "s";
@@ -437,12 +443,16 @@ static void handleCmd() {
 }
 
 static void handleStatus() {
+  bool staUp = (WiFi.status() == WL_CONNECTED);
+
   String body = "{";
-  body += "\"ap\":";       body += apMode ? "true" : "false";
-  body += ",\"ssid\":\"";  body += jsonEscape(WiFi.SSID().c_str());        body += "\"";
-  body += ",\"ip\":\"";    body += WiFi.localIP().toString();              body += "\"";
-  body += ",\"rssi\":";    body += String(WiFi.RSSI());
-  body += ",\"clients\":"; body += String(WiFi.softAPgetStationNum());
+  body += "\"ap_running\":"; body += apStaAPRunning() ? "true" : "false";
+  body += ",\"ap_ip\":\"";   body += apStaAPIP().toString();          body += "\"";
+  body += ",\"sta_up\":";    body += staUp ? "true" : "false";
+  body += ",\"ssid\":\"";    body += jsonEscape(WiFi.SSID().c_str()); body += "\"";
+  body += ",\"ip\":\"";      body += WiFi.localIP().toString();       body += "\"";
+  body += ",\"rssi\":";      body += String(staUp ? WiFi.RSSI() : 0);
+  body += ",\"clients\":";   body += String(apStaClientCount());
   body += ",\"uptime_ms\":"; body += String(millis());
   body += "}";
   server.send(200, "application/json; charset=utf-8", body);
@@ -472,26 +482,63 @@ button:active{background:#2563eb}
 <h1>Pico HID 配网</h1>
 )HTML";
 
+static void sendConfigPage();
+
 static void handleRoot() {
-  if (!apMode) {
-    // 已经联网：给一个能直接敲指令的小页面
-    String html = FPSTR(PAGE_HEAD);
+  // 根页面始终是配网页。
+  //
+  // 曾经的逻辑是「STA 连上就显示指令页，否则显示配网页」，但那把配网
+  // 入口藏到了 /config —— 而配网恰恰是「STA 没连上或想换网络」时才要
+  // 用的功能，等于在最需要的时候找不到入口。
+  //
+  // 现在 / 永远给配网页，指令页挪到 /cmd 上的 interface（见 /ui）。
+  // 已连 STA 时在配网页顶部提示当前网络，并给出指令页链接。
+  sendConfigPage();
+}
+
+// 指令操作页（需要 STA 已联网才有意义，但 AP 上也能用）
+static void sendCommandPage() {
+  String html = FPSTR(PAGE_HEAD);
+  if (WiFi.status() == WL_CONNECTED) {
     html += "<p class='ok'>已连接：";
     html += WiFi.SSID();
     html += " / ";
     html += WiFi.localIP().toString();
-    html += "</p><label>指令</label><input id='c' placeholder='KEY:A'>";
-    html += "<button onclick=\"f()\">发送</button>";
-    html += "<div class='note' id='r'></div>";
-    html += "<script>function f(){var v=document.getElementById('c').value;"
-            "fetch('/cmd?line='+encodeURIComponent(v)).then(r=>r.text())"
-            ".then(t=>{document.getElementById('r').textContent=t})}</script>";
-    html += "</body></html>";
-    server.send(200, "text/html; charset=utf-8", html);
-    return;
+    html += "</p>";
+  } else {
+    html += "<p class='note'>STA 未联网（AP 可达，指令照常生效）</p>";
+  }
+  html += "<p class='note'><a href='/' style='color:#3b82f6'>← 配网设置</a></p>";
+  html += "<label>指令</label><input id='c' placeholder='KEY:A'>";
+  html += "<button onclick=\"f()\">发送</button>";
+  html += "<div class='note' id='r'></div>";
+  html += "<script>function f(){var v=document.getElementById('c').value;"
+          "fetch('/cmd?line='+encodeURIComponent(v)).then(r=>r.text())"
+          ".then(t=>{document.getElementById('r').textContent=t})}</script>";
+  html += "</body></html>";
+  server.send(200, "text/html; charset=utf-8", html);
+}
+
+// 配网页。/ 和 /config 都指向它：AP 上是从根进来，STA 上是从 /config 进来。
+static void sendConfigPage() {
+  String html = FPSTR(PAGE_HEAD);
+
+  // 顶部状态：告诉用户现在在哪个网络里，避免「改完不知道连到哪了」
+  if (WiFi.status() == WL_CONNECTED) {
+    html += "<p class='ok'>当前：";
+    html += WiFi.SSID();
+    html += " / ";
+    html += WiFi.localIP().toString();
+    html += "</p>";
+  } else {
+    html += "<p class='note'>STA 未联网 —— 请在下面填写要连接的 WiFi</p>";
+  }
+  if (apStaAPRunning()) {
+    html += "<p class='note'>热点：";
+    html += apStaAPIP().toString();
+    html += "　<a href='/ui' style='color:#3b82f6'>指令页 →</a></p>";
   }
 
-  String html = FPSTR(PAGE_HEAD);
   html += "<form method='POST' action='/save'>";
   html += "<label>WiFi 名称</label><input id='s' name='s' required maxlength='32'>";
   html += "<button type='button' class='scan' onclick='scan()'>扫描附近 WiFi</button>";
@@ -650,16 +697,24 @@ static void handleNotFound() {
 //  WiFi 启动
 // ═══════════════════════════════════════════════════════════════
 
+// AP 常开：无视 STA 是否连上，启动后就一直广播。
+// 这样现场部署时，不管换了什么 WiFi、连不连得上，手机总能连上热点改配置。
+//
+// 注意不能再用 WiFi.softAP()：它内部先 end() 复位芯片，会把 STA 拆掉。
+// 这里走 ApSta 模块，用 cyw43 原生 API + 自建 netif。
 static void startAP() {
-  apMode = true;
   char apSsid[32];
   snprintf(apSsid, sizeof(apSsid), "%s%s", AP_SSID_PREFIX, chipIdSuffix);
 
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(apSsid, AP_PASSWORD);
+  if (!apStaStartAP(apSsid, AP_PASSWORD)) {
+    Serial.println("AP 启动失败");
+    apMode = true;      // 仍标记为 AP 模式，至少让状态输出说得通
+    return;
+  }
 
-  Serial.printf("AP mode: %s  -> http://%s/\n",
-                apSsid, WiFi.softAPIP().toString().c_str());
+  apMode = true;
+  Serial.printf("AP 常开: %s  -> http://%s/\n",
+                apSsid, apStaAPIP().toString().c_str());
 }
 
 static bool startSTA() {
@@ -681,7 +736,6 @@ static bool startSTA() {
     return false;
   }
 
-  apMode = false;
   Serial.printf("WiFi connected: %s  -> http://%s/\n",
                 cfg.ssid, WiFi.localIP().toString().c_str());
   return true;
@@ -823,19 +877,32 @@ void setup() {
                 (int)digitalRead(BOOT_BUTTON_PIN), (int)bootHeld,
                 (int)haveWifiConfig());
 
-  if (!forceAP && startSTA()) {
-    // 连上了
-  } else {
-    if (forceAP && haveWifiConfig()) {
-      Serial.println("BOOT 键按下，强制进入配网模式");
-    }
-    startAP();
+  // 顺序很关键：必须先连 STA，再起 AP。
+  //
+  // WiFi.begin() 内部会先 end() 复位整个无线芯片（cyw43_deinit），
+  // 已经建好的 AP 网卡会被一起销毁。反过来先连 STA 就没这个问题：
+  // AP 是在 STA 稳定之后叠加的，两者共存。
+  //
+  // 这个顺序踩过坑：先 startAP() 再 startSTA() 时，热点能被搜到、
+  // DHCP 也能发地址，但 AP 侧 ping 和 HTTP 全不通——因为网卡已经被
+  // WiFi.begin() 拆了，只有驱动层残留的 beacon 还在发。
+  if (haveWifiConfig() && !forceAP) {
+    startSTA();     // 失败也不影响后面的 AP，只是少一条通路
+  } else if (forceAP && haveWifiConfig()) {
+    Serial.println("BOOT 键按下：跳过 STA，只保留 AP 配网");
   }
+
+  startAP();        // AP 常开：无论 STA 成没成都要起
 
   server.on("/",      HTTP_GET,  handleRoot);
   server.on("/cmd",   HTTP_GET,  handleCmd);
   server.on("/cmd",   HTTP_POST, handleCmd);
   server.on("/status",HTTP_GET,  handleStatus);
+  server.on("/config",HTTP_GET,  []() { sendConfigPage(); });
+  server.on("/ui",    HTTP_GET,  sendCommandPage);
+  server.on("/diag",  HTTP_GET,  []() {
+    server.send(200, "application/json; charset=utf-8", apStaDiag());
+  });
   server.on("/scan",  HTTP_GET,  handleScan);
   server.on("/save",  HTTP_POST, handleSave);
   server.on("/reset", HTTP_GET, []() {
@@ -856,13 +923,35 @@ void loop() {
   pollSerial();
   ledUpdate();   // 到点灭灯，非阻塞
 
-  // WiFi 掉线后自动重连，不阻塞主循环
+  // STA 掉线后自动重连（AP 不受影响，始终在广播）。
+  // 用指数退避：失败一次等 10s，再失败 20s、40s… 封顶 5 分钟。
+  // 原来固定 10 秒无脑重连，AP 不在范围时会一直空转耗电。
   static unsigned long lastCheck = 0;
-  if (!apMode && millis() - lastCheck > 10000) {
+  static unsigned long backoff    = 10000;
+
+  bool staUp = (WiFi.status() == WL_CONNECTED);
+  if (staUp) {
+    backoff = 10000;                     // 连上了就重置退避
+  }
+
+  if (millis() - lastCheck > backoff) {
     lastCheck = millis();
-    if (WiFi.status() != WL_CONNECTED && haveWifiConfig()) {
-      WiFi.disconnect();
-      WiFi.begin(cfg.ssid, cfg.pass);
+    if (!staUp && haveWifiConfig()) {
+      Serial.printf("[wifi] reconnect (next backoff %lus)\n", backoff / 1000);
+
+      // 重连用底层 cyw43_wifi_join，不走 WiFi.begin()。
+      //
+      // WiFi.begin() 和 WiFi.disconnect() 内部都会 _wifi.end() →
+      // cyw43_deinit()，把整个无线芯片复位：AP 网卡、DHCP server
+      // 一并销毁，热点消失；而且每次重连都会让自建 netif 的编号
+      // 往上累积（实测涨到 num=9）。这是「第一次配网成功、之后再也
+      // 搜不到热点」的根因。
+      //
+      // apStaReconnect 只做 join，芯片状态不变，AP 全程不受影响。
+      apStaReconnect(cfg.ssid, cfg.pass);
+
+      backoff *= 2;
+      if (backoff > 300000) backoff = 300000;   // 封顶 5 分钟
     }
   }
 }
